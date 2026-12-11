@@ -1,0 +1,157 @@
+# Положи этот файл в репозиторий по пути: .github/workflows/daily-feed.yml
+name: Daily Grinch feed
+
+on:
+  schedule:
+    - cron: "0 6 * * *"   # каждый день в 06:00 UTC (в Германии 07:00 или 08:00)
+  workflow_dispatch:       # позволяет запустить вручную кнопкой «Run workflow»
+
+permissions:
+  contents: write          # нужно, чтобы бот мог закоммитить feed.xml
+
+jobs:
+  update-feed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Add a new post to feed.xml
+        run: python generate_feed.py
+
+      - name: Commit changes
+        run: |
+          if [ -n "$(git status --porcelain feed.xml)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add feed.xml
+            git commit -m "Daily Grinch post"
+            git push
+          else
+            echo "Nothing to commit"
+          fi
+
+#!/usr/bin/env python3
+"""Добавляет в feed.xml одну новую запись со случайной «злой» фразой.
+
+Запуск: python generate_feed.py
+Файлы рядом со скриптом (в текущей папке): phrases.txt (фразы), feed.xml (лента).
+"""
+import random
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from email.utils import format_datetime
+from pathlib import Path
+
+SITE = "https://grinchsmite.github.io"   # адрес твоего сайта на GitHub Pages
+TITLE = "Grinch Smite"
+DESCRIPTION = "Ежедневная порция злобы от Гринча"
+FEED_FILE = Path("feed.xml")
+PHRASES_FILE = Path("phrases.txt")
+MAX_ITEMS = 30    # сколько последних записей хранить в ленте
+NO_REPEAT = 20    # не повторять фразу, если она была среди последних N записей
+
+
+def load_phrases():
+    lines = PHRASES_FILE.read_text(encoding="utf-8").splitlines()
+    phrases = [ln.strip() for ln in lines if ln.strip() and not ln.startswith("#")]
+    if not phrases:
+        raise SystemExit("phrases.txt пустой: добавь хотя бы одну фразу")
+    return phrases
+
+
+def load_or_create_feed():
+    if FEED_FILE.exists():
+        tree = ET.parse(FEED_FILE)
+        return tree, tree.getroot().find("channel")
+    root = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(root, "channel")
+    ET.SubElement(channel, "title").text = TITLE
+    ET.SubElement(channel, "link").text = SITE + "/"
+    ET.SubElement(channel, "description").text = DESCRIPTION
+    return ET.ElementTree(root), channel
+
+
+def main():
+    now = datetime.now(timezone.utc)
+    day = now.strftime("%Y-%m-%d")
+    guid = f"grinch-{day}"
+
+    phrases = load_phrases()
+    tree, channel = load_or_create_feed()
+    items = channel.findall("item")
+
+    # Если запись за сегодня уже есть, ничего не делаем (повторный запуск безопасен)
+    if any(it.findtext("guid") == guid for it in items):
+        print(f"Запись за {day} уже есть, пропускаю.")
+        return
+
+    recent = {it.findtext("description") for it in items[:NO_REPEAT]}
+    candidates = [p for p in phrases if p not in recent] or phrases
+    phrase = random.choice(candidates)
+
+    item = ET.Element("item")
+    ET.SubElement(item, "title").text = f"Гринч дня · {now.strftime('%d.%m.%Y')}"
+    ET.SubElement(item, "link").text = f"{SITE}/#{day}"
+    ET.SubElement(item, "guid", isPermaLink="false").text = guid
+    ET.SubElement(item, "description").text = phrase
+    ET.SubElement(item, "pubDate").text = format_datetime(now)
+
+    # Новая запись идёт первой среди <item>; лишние старые удаляем
+    first_item_pos = list(channel).index(items[0]) if items else len(channel)
+    channel.insert(first_item_pos, item)
+    for old in channel.findall("item")[MAX_ITEMS:]:
+        channel.remove(old)
+
+    ET.indent(tree, space="  ")
+    tree.write(FEED_FILE, encoding="utf-8", xml_declaration=True)
+    print(f"Добавлено: {phrase}")
+
+
+if __name__ == "__main__":
+    main()
+
+# Одна фраза на строку. Строки с # игнорируются. Добавляй свои.
+Сегодня я улыбнулся. Случайно. Такого больше не повторится.
+Тишина — лучший подарок. Остальные подарки верните.
+Ненавижу утро, особенно то, которое начинается с бодрых людей.
+Если вы слышите колокольчики, это не праздник. Это моя мигрень.
+Мои планы на сегодня: ворчать, хмуриться и никого не впускать.
+Говорят, доброта красит. Я предпочитаю естественный цвет — зелёный от злости.
+Любите ближнего своего. Но, пожалуйста, на расстоянии трёх этажей.
+Я не жадный. Я просто никому ничего не должен, и это моё любимое состояние.
+Вежливо кивнул соседу. Теперь придётся отдыхать до вечера.
+Хорошее настроение — как гости без предупреждения: появляется и портит весь день.
+Мой сад ухожен. Особенно участок, где растёт табличка «Не входить».
+Опять кто-то сказал «хорошего дня». Хорошего дня — это угроза, если вдуматься.
+Счастье заразно. Поэтому ношу маску и держусь подальше от оптимистов.
+Ёлки красивые только в лесу. Желательно подальше от моего окна.
+Сегодня слишком светло, слишком шумно и слишком много людей. Как и вчера.
+Подарите мне время в одиночестве, и мы все будем довольны.
+Если улыбка стоит денег, то я сегодня в минусе.
+Люблю свой диван. Он не просит праздничных открыток.
+Пропустил вечеринку. Ничего не потерял, кроме нервов, которые сохранил.
+Моё сердце на два размера меньше. Зато в нём тишина и порядок.
+Слышу смех за стеной. Подозреваю, что это заговор.
+Все мечтают о чуде. Я мечтаю о выходных без чудес.
+Пока вы выбираете подарки, я выбираю, в какую сторону громче хлопнуть дверью.
+Позитивное мышление — это когда не видишь счёта за электричество.
+Я не злой. Я просто честно устал от радости, которой слишком много.
+Сегодня обещали снег. Хоть что-то в этом году выполняет угрозы.
+Люди говорят «давай созвонимся». Я говорю «давай без этого».
+В чём секрет моей бодрости? Её нет. И так спокойнее.
+Кофе остыл. Настроение тоже. Видимо, у нас с ним общие интересы.
+Если день начался плохо, значит, я успешно вылез из кровати.
+Каждому по заслугам: добрым — подарки, мне — отдельная комната.
+Хлопоты, огни, музыка. Всё, что нужно для идеального бегства в пещеру.
+Мои принципы просты: не звонить, не открывать, не радоваться.
+Я мог бы стать добрее. Но тогда придётся здороваться с людьми.
+Лучшие новости дня: ничего не случилось. Хуже было бы, если бы случилось.
+Если кто-то поёт на улице, у меня уже есть план. Он называется «закрыть окно».
+Грусть ушла, злость осталась. Никто не жалуется.
+Сегодня попробовал быть вежливым. Ощущение как от слишком тесной обуви.
+Люблю тихие вечера. Желательно такие, где никто не пытается меня развеселить.
+Мне говорят «расслабься». Я расслабляюсь так: сижу и выбираю, за что обидеться.
